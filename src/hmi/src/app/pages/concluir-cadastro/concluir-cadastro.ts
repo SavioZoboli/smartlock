@@ -122,11 +122,9 @@ export class ConcluirCadastro implements OnInit {
   }
 
   private inicializaUnidades(): void {
-    this.unidadeService.listAll().pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
-
     this.filteredUnidades = filtrarAutocomplete(
       this.userForm.get('unidade')!,
-      this.unidadeService.listAll() as Observable<UnidadeComRegionalDTO[]>,
+      this.unidadeService.listAll(this.dadosGoogle.signupToken),
       'nome',
     );
 

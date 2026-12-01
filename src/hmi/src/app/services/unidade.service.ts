@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
-import { Observable, tap } from 'rxjs';
+import { catchError, Observable, of, tap } from 'rxjs';
 import { environment } from '../../environments/environment';
 import { IUnidade } from '../interfaces/unidade.interface';
 import { SystemNotificationService } from './system-notification.service';
@@ -31,9 +31,10 @@ export class UnidadeService {
 
   constructor(private http: HttpClient) {}
 
-  private consultaUnidades():Observable<UnidadeComRegionalDTO[]>{
+  private consultaUnidades(signupToken?: string): Observable<UnidadeComRegionalDTO[]> {
     console.log("Buscando Unidades");
-    return this.http.get<UnidadeComRegionalDTO[]>(`${this.api_url}/api/unidade`)
+    const headers = signupToken ? { Authorization: `Bearer ${signupToken}` } : undefined;
+    return this.http.get<UnidadeComRegionalDTO[]>(`${this.api_url}/api/unidade`, { headers });
   }
 
   public create(nome: string, regiao_id: string, entidade: string): Observable<IUnidade> {
@@ -57,7 +58,16 @@ export class UnidadeService {
   }
 
   /** Dispara a busca (se cache vazio/expirado) e atualiza o signal `unidades`. */
-  public listAll(): Observable<IUnidade[]> {
+  public listAll(signupToken?: string): Observable<UnidadeComRegionalDTO[]> {
+    if (signupToken) {
+      return this.consultaUnidades(signupToken).pipe(
+        catchError((err) => {
+          console.error(err);
+          this.sns.notificar('Erro ao buscar unidades', 'erro');
+          return of([]);
+        }),
+      );
+    }
     return this.cache.get();
   }
 
