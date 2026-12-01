@@ -34,6 +34,9 @@ public:
 
     static SystemState getState();
 
+    static void setSyncing(bool syncing);
+    static bool isSyncing();
+
     static String getStateString();
 
     static String getSystemTitle();
@@ -46,6 +49,9 @@ public:
     // Usado na sincronização em background (já tem config local, só revalida)
     static bool atualizarConfiguracao(int codigo, String apelido, int codUnidade, String nomeUnidade);
 
+    // Invalida configuração local e retorna ao estado PROVISIONANDO quando o servidor indica desvinculado
+    static void invalidarProvisionamento();
+
 private:
     static int _codigo;
     static String _apelido;
@@ -57,6 +63,10 @@ private:
 
     // Fica true quando um pedido de sync em background precisa ser (re)enviado
     static bool _sync_pendente;
+
+    // Fica true enquanto aguarda resposta de sincronização (exibido no rodapé do display)
+    static bool _syncing;
+    static unsigned long _syncStartMs;
 
     static void iniciarProvisionamento();
     static void solicitarSincronizacaoBackground();

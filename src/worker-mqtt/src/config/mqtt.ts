@@ -1,9 +1,8 @@
 import mqtt from "mqtt";
+import { MQTT_PREFIX } from "./env";
 import { rotearMensagemMQTT } from "../topic/mqtt.topic";
 import fs from "fs";
 import path from "path";
-
-require('dotenv').config();
 
 // Avalia as configurações de conexão
 const brokerHost = process.env.MQTT_BROKER || "localhost";
@@ -11,6 +10,7 @@ const brokerPort = process.env.MQTT_PORT || 1883;
 const brokerProtocol = process.env.MQTT_PROTOCOL || "mqtt";
 const username = process.env.MQTT_USER || "";
 const password = process.env.MQTT_PASS || "";
+export { MQTT_PREFIX };
 
 // Monta a URL (ex: mqtt://localhost:1883 ou mqtts://iot.dominio.com:8883)
 const brokerUrl = `${brokerProtocol}://${brokerHost}:${brokerPort}`;
@@ -44,15 +44,24 @@ if (brokerProtocol === "mqtts" || brokerProtocol === "ssl") {
 // Estabelece a conexão com o broker
 export const mqttClient = mqtt.connect(brokerUrl, options);
 
-// Confirma a conexão bem-sucedida e assina os tópicos base
+// Confirma a conexão bem-sucedida e assina apenas os tópicos de entrada (evita auto-eco)
+const INBOUND_TOPICS = [
+  `${MQTT_PREFIX}/usuarios/login_request/+`,
+  `${MQTT_PREFIX}/usuarios/sync_request/+`,
+  `${MQTT_PREFIX}/equipamentos/sync_events/+`,
+  `${MQTT_PREFIX}/equipamentos/my_equipments/+`,
+  `${MQTT_PREFIX}/system/status/+`,
+  `${MQTT_PREFIX}/system/discover/+`,
+];
+
 mqttClient.on("connect", () => {
   console.log("[MQTT] Conectado ao Broker MQTT com sucesso!");
 
-  mqttClient.subscribe("smartlock/#", (err) => {
+  mqttClient.subscribe(INBOUND_TOPICS, (err) => {
     if (err) {
       console.error("[MQTT] Erro ao assinar os tópicos MQTT", err);
     } else {
-      console.log("[MQTT] Escutando tópicos da família smartlock/#");
+      console.log(`[MQTT] Escutando ${INBOUND_TOPICS.length} tópicos de entrada em ${MQTT_PREFIX}/...`);
     }
   });
 });
@@ -62,7 +71,9 @@ mqttClient.on("message", (topic, message) => {
   try {
     const payloadTexto = message.toString();
     const payloadObject = JSON.parse(payloadTexto);
-    rotearMensagemMQTT(topic, payloadObject);
+    rotearMensagemMQTT(topic, payloadObject).catch((error) => {
+      console.error(`[MQTT] Erro assíncrono ao rotear tópico ${topic}:`, error);
+    });
   } catch (error) {
     console.error(
       `[MQTT] Erro ao processar mensagem no tópico ${topic}: Payload não é um JSON válido.`,

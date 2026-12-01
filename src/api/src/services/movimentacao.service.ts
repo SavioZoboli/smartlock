@@ -4,6 +4,7 @@ import {
   Movimentacao,
   ItensMovimentacao,
   SmartLock,
+  TipoEquipamento,
   Unidade,
   Usuario,
   Equipamento,
@@ -118,7 +119,7 @@ class MovimentacaoService {
       // 2. Cada um está livre pra essa ação?
       const indisponiveis: {
         id: number;
-        patrimonio: string;
+        patrimonio: string | null;
         motivo: string;
       }[] = [];
 
@@ -126,7 +127,7 @@ class MovimentacaoService {
         if (!equipamento.ativo) {
           indisponiveis.push({
             id: equipamento.id,
-            patrimonio: equipamento.patrimonio,
+            patrimonio: equipamento.patrimonio ?? null,
             motivo: "inativo",
           });
           continue;
@@ -139,7 +140,7 @@ class MovimentacaoService {
           ) {
             indisponiveis.push({
               id: equipamento.id,
-              patrimonio: equipamento.patrimonio,
+              patrimonio: equipamento.patrimonio ?? null,
               motivo: "já emprestado",
             });
           }
@@ -149,21 +150,16 @@ class MovimentacaoService {
           if (equipamento.status_atual !== STATUS_EMPRESTADO) {
             indisponiveis.push({
               id: equipamento.id,
-              patrimonio: equipamento.patrimonio,
+              patrimonio: equipamento.patrimonio ?? null,
               motivo: "não está emprestado",
             });
             continue;
           }
 
-          // Fluxo automático (hardware): só quem pegou pode devolver.
-          // Fluxo manual (HMI): operador pode devolver em nome de outro usuário.
-          if (
-            !this.isManual(tipo_movimento) &&
-            equipamento.usuario_atual_id !== usuario_id
-          ) {
+          if (equipamento.usuario_atual_id !== usuario_id) {
             indisponiveis.push({
               id: equipamento.id,
-              patrimonio: equipamento.patrimonio,
+              patrimonio: equipamento.patrimonio ?? null,
               motivo: "emprestado a outro usuário",
             });
           }
@@ -291,10 +287,12 @@ class MovimentacaoService {
       } else if (acao === "devolucao") {
         const reservasEmUso = await Reserva.findAll({
           where: { situacao: "EM USO" },
+          attributes: ["id"],
           include: [
             {
               model: Equipamento,
               as: "equipamentos",
+              attributes: [],
               through: { attributes: [] },
               where: { id: { [Op.in]: equipamentos } },
               required: true,
@@ -303,28 +301,38 @@ class MovimentacaoService {
           transaction,
         });
 
-        for (const res of reservasEmUso) {
-          const itensDaReserva = await ItensReserva.findAll({
-            where: { reserva_id: res.id },
+        const reservaIds = reservasEmUso.map((r) => r.id);
+        if (reservaIds.length > 0) {
+          // Busca em lote todos os itens e status dos equipamentos das reservas afetadas (evita N+1)
+          const reservasComItens: any[] = await Reserva.findAll({
+            where: { id: { [Op.in]: reservaIds } },
+            attributes: ["id"],
+            include: [
+              {
+                model: Equipamento,
+                as: "equipamentos",
+                attributes: ["id", "status_atual"],
+                through: { attributes: [] },
+              },
+            ],
             transaction,
           });
-          const todosIds = itensDaReserva.map((item) => item.equipamento_id);
 
-          if (todosIds.length > 0) {
-            const aindaEmUso = await Equipamento.count({
-              where: {
-                id: { [Op.in]: todosIds },
-                status_atual: STATUS_EMPRESTADO,
-              },
-              transaction,
-            });
-
-            if (aindaEmUso === 0) {
-              await Reserva.update(
-                { situacao: "FINALIZADO" },
-                { where: { id: res.id }, transaction },
+          const reservasParaFinalizar = reservasComItens
+            .filter((r) => {
+              const eqs: any[] = r.equipamentos ?? [];
+              return (
+                eqs.length > 0 &&
+                eqs.every((eq) => eq.status_atual !== STATUS_EMPRESTADO)
               );
-            }
+            })
+            .map((r) => r.id);
+
+          if (reservasParaFinalizar.length > 0) {
+            await Reserva.update(
+              { situacao: "FINALIZADO" },
+              { where: { id: { [Op.in]: reservasParaFinalizar } }, transaction },
+            );
           }
         }
       }
@@ -374,8 +382,15 @@ class MovimentacaoService {
       {
         model: Equipamento,
         as: "equipamentos",
-        attributes: ["id", "apelido", "patrimonio", "tipo", "status_atual"],
+        attributes: ["id", "apelido", "patrimonio", "tipo_id", "status_atual"],
         through: { attributes: [] },
+        include: [
+          {
+            model: TipoEquipamento,
+            as: "tipoEquipamento",
+            attributes: ["nome", "icone"],
+          },
+        ],
       },
     ],
     order: [["timestamp", "DESC"]],
@@ -393,7 +408,9 @@ class MovimentacaoService {
       id: e.id,
       apelido: e.apelido,
       patrimonio: e.patrimonio,
-      tipo: e.tipo,
+      tipo_id: e.tipo_id,
+      tipo: e.tipoEquipamento?.nome ?? null,
+      icone: e.tipoEquipamento?.icone ?? null,
       situacao: e.status_atual,
     })),
   }));

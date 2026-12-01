@@ -1,10 +1,11 @@
-import { Sequelize, UniqueConstraintError } from "sequelize";
+import { Sequelize, Transaction, UniqueConstraintError } from "sequelize";
 import sequelize from "../config/database";
 import {
   Equipamento,
   EquipamentoCredencial,
   LogAcessoEqpCred,
   SmartLock,
+  TipoEquipamento,
   Unidade,
 } from "../models/index.model";
 import {
@@ -21,7 +22,7 @@ export interface CredencialDTO {
 }
 
 export interface CredencialListagemDTO extends CredencialDTO {
-  patrimonio: string;
+  patrimonio: string | null;
   apelido: string | null;
   tipo: string;
 }
@@ -47,7 +48,36 @@ function validarSenha(senha: string): void {
 }
 
 class EquipamentoCredencialService {
-  async listAll(regiao_id: number): Promise<CredencialListagemDTO[]> {
+  private async validarPermissaoAcesso(
+    equipamento_id: number,
+    usuario_id: number,
+    is_admin: boolean,
+    transaction?: Transaction,
+  ): Promise<void> {
+    if (is_admin) return;
+
+    const equipamento = await Equipamento.findByPk(equipamento_id, {
+      attributes: ["id", "usuario_atual_id", "ativo"],
+      transaction,
+    });
+    if (!equipamento || !equipamento.ativo) {
+      throw new Error("ERR_EQUIPAMENTO_NOT_FOUND");
+    }
+    if (equipamento.usuario_atual_id !== usuario_id) {
+      throw new Error("ERR_SEM_PERMISSAO_CREDENCIAL");
+    }
+  }
+
+  async listAll(
+    regiao_id: number,
+    usuario_id: number,
+    is_admin: boolean,
+  ): Promise<CredencialListagemDTO[]> {
+    const whereEquipamento: Record<string, any> = { ativo: true };
+    if (!is_admin) {
+      whereEquipamento.usuario_atual_id = usuario_id;
+    }
+
     const linhas = await EquipamentoCredencial.unscoped().findAll({
       attributes: [
         "id",
@@ -56,15 +86,20 @@ class EquipamentoCredencialService {
         POSSUI_SENHA("EquipamentoCredencial"),
         [Sequelize.col("equipamento.patrimonio"), "patrimonio"],
         [Sequelize.col("equipamento.apelido"), "apelido"],
-        [Sequelize.col("equipamento.tipo"), "tipo"],
+        [Sequelize.col("equipamento->tipoEquipamento.nome"), "tipo"],
       ],
       include: [
         {
           model: Equipamento,
           as: "equipamento",
           attributes: [],
-          where: { ativo: true },
+          where: whereEquipamento,
           include: [
+            {
+              model: TipoEquipamento,
+              as: "tipoEquipamento",
+              attributes: [],
+            },
             {
               model: SmartLock,
               as: "smartlockBase",
@@ -92,7 +127,13 @@ class EquipamentoCredencialService {
     return linhas as unknown as CredencialListagemDTO[];
   }
 
-  async getByEquipamento(equipamento_id: number): Promise<CredencialDTO> {
+  async getByEquipamento(
+    equipamento_id: number,
+    usuario_id: number,
+    is_admin: boolean,
+  ): Promise<CredencialDTO> {
+    await this.validarPermissaoAcesso(equipamento_id, usuario_id, is_admin);
+
     const credencial = await EquipamentoCredencial.unscoped().findOne({
       where: { equipamento_id },
       attributes: [
@@ -115,10 +156,20 @@ class EquipamentoCredencialService {
     senha?: string | null,
   ): Promise<CredencialDTO> {
     const equipamento = await Equipamento.findByPk(equipamento_id, {
-      attributes: ["id", "ativo"],
+      attributes: ["id", "ativo", "tipo_id"],
+      include: [
+        {
+          model: TipoEquipamento,
+          as: "tipoEquipamento",
+          attributes: ["has_credencial"],
+        },
+      ],
     });
     if (!equipamento || !equipamento.ativo) {
       throw new Error("ERR_EQUIPAMENTO_NOT_FOUND");
+    }
+    if (!(equipamento as any).tipoEquipamento?.has_credencial) {
+      throw new Error("ERR_TIPO_SEM_CREDENCIAL");
     }
 
     const existente = await EquipamentoCredencial.findOne({
@@ -202,8 +253,19 @@ class EquipamentoCredencialService {
    * Descriptografa a senha e registra a auditoria em LogAcessoEqpCred.
    * A senha só é devolvida se o log for gravado com sucesso (mesma transação).
    */
-  async revelarSenha(equipamento_id: number, usuario_id: number): Promise<string> {
+  async revelarSenha(
+    equipamento_id: number,
+    usuario_id: number,
+    is_admin: boolean,
+  ): Promise<string> {
     return sequelize.transaction(async (transaction) => {
+      await this.validarPermissaoAcesso(
+        equipamento_id,
+        usuario_id,
+        is_admin,
+        transaction,
+      );
+
       const credencial = await EquipamentoCredencial.scope("comSenha").findOne({
         where: { equipamento_id },
         attributes: ["id", "equipamento_id", "senha"],

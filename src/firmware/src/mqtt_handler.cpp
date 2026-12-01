@@ -24,7 +24,7 @@ namespace
     const unsigned long MQTT_RECONNECT_INTERVAL = 5000; // Tenta a cada 5 segundos
 
     char macStr[18];   // Armazena o MAC (ex: "AA:BB:CC:DD:EE:FF")
-    char lwtTopic[64]; // Tópico de Last Will
+    char lwtTopic[96]; // Tópico de Last Will
 
 }
 
@@ -34,9 +34,11 @@ void MqttHandler::init()
     String mac = WiFi.macAddress();
     strncpy(macStr, mac.c_str(), sizeof(macStr));
 
-    //espClient.setCACert(root_ca);
-
+#ifdef MQTT_TLS_INSECURE
     espClient.setInsecure();
+#else
+    espClient.setCACert(root_ca);
+#endif
 
     mqttClient.setBufferSize(1024);
 
@@ -49,9 +51,6 @@ void MqttHandler::init()
 
 void MqttHandler::reconnect()
 {
-    if(!Time::is_sync()){
-        return;
-    }
     unsigned long currentMillis = millis();
     if (currentMillis - lastMqttReconnectAttempt >= MQTT_RECONNECT_INTERVAL)
     {
@@ -68,7 +67,7 @@ void MqttHandler::reconnect()
             mqttClient.publish(lwtTopic, "{\"status\":\"online\"}", true);
 
             // === ASSINATURA DE TÓPICOS ===
-            char subTopic[64];
+            char subTopic[96];
 
             // 1. Sincronização de Usuários
             buildTopic(subTopic, sizeof(subTopic), "usuarios", "sync_response");
@@ -88,7 +87,10 @@ void MqttHandler::reconnect()
 
             Serial.println("[MQTT] Tópicos assinados com sucesso.");
 
-            MqttHandler::publish("usuarios", "sync_request", "{}");
+            if (MqttHandler::publish("usuarios", "sync_request", "{}"))
+            {
+                System::setSyncing(true);
+            }
         }
         else
         {
@@ -128,11 +130,18 @@ bool MqttHandler::publish(const char *module, const char *action, const char *pa
         return false;
     }
 
-    char pubTopic[64];
+    char pubTopic[96];
     buildTopic(pubTopic, sizeof(pubTopic), module, action);
-    mqttClient.publish(pubTopic, payload);
-    Serial.printf("[MQTT] Publicado em %s: %s\n", pubTopic, payload);
-    return true;
+    bool publicado = mqttClient.publish(pubTopic, payload);
+    if (publicado)
+    {
+        Serial.printf("[MQTT] Publicado em %s: %s\n", pubTopic, payload);
+    }
+    else
+    {
+        Serial.printf("[MQTT] Falha ao publicar em %s (tamanho: %u bytes)\n", pubTopic, strlen(payload));
+    }
+    return publicado;
 }
 
 void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
@@ -148,10 +157,10 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
     // MONTAGEM DINÂMICA DOS TÓPICOS ESPERADOS
     // (Garante que só processaremos dados destinados ao NOSSO MAC)
     // ==========================================
-    char topicLoginResponse[64];
-    char topicUserSync[64];
-    char topicEquipSync[64];
-    char topicIdentity[64];
+    char topicLoginResponse[96];
+    char topicUserSync[96];
+    char topicEquipSync[96];
+    char topicIdentity[96];
 
     buildTopic(topicLoginResponse, sizeof(topicLoginResponse), "usuarios", "login_response");
     buildTopic(topicUserSync, sizeof(topicUserSync), "usuarios", "sync_response");
@@ -176,17 +185,20 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
 
         // Extrai os dados seguindo o contrato esperado do Node-RED
         const char *uid = doc["uuid"];
-        bool isAuthorized = doc["authorized"];
+        bool isAuthorized = doc["authorized"] | false;
+
+        if (uid == nullptr)
+        {
+            Serial.println("[MQTT] Resposta de login sem campo 'uuid'.");
+            return;
+        }
 
         Serial.print("O usuário ");
         Serial.print(uid);
         Serial.print(" está ");
-        Serial.print(isAuthorized?"autorizado":"não autorizado");
+        Serial.println(isAuthorized ? "autorizado" : "não autorizado");
 
-        if (uid != nullptr)
-        {
-            AuthHandler::processCloudResponse(uid, isAuthorized);
-        }
+        AuthHandler::processCloudResponse(uid, isAuthorized);
     }
 
     // ==========================================
@@ -194,6 +206,7 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
     // ==========================================
     else if (strcmp(topic, topicUserSync) == 0)
     {
+        System::setSyncing(false);
 
         // Aloca até 2048 bytes no Heap (suporta arrays maiores)
         DynamicJsonDocument doc(2048);
@@ -206,17 +219,24 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
             return;
         }
 
-        // O Node-RED deve enviar: {"usuarios": [{"uid":"A1B2", "autorizado":true}, ...]}
+        if (!doc["usuarios"].is<JsonArray>())
+        {
+            Serial.println(F("[MQTT] Payload de sync sem array 'usuarios' válido. Cache mantido."));
+            return;
+        }
+
+        // Limpa cache anterior antes de gravar a lista atualizada da unidade
+        StorageHandler::clearUsers();
+
         JsonArray users = doc["usuarios"].as<JsonArray>();
         for (JsonObject user : users)
         {
             const char *uid = user["uuid"];
 
-            Serial.print("Salvando usuário com uuid: ");
-            Serial.println(uid);
-
             if (uid != nullptr)
             {
+                Serial.print("Salvando usuário com uuid: ");
+                Serial.println(uid);
                 StorageHandler::saveUserAccess(uid);
             }
         }
@@ -238,7 +258,7 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
     // ==========================================
     else if (strcmp(topic, topicIdentity) == 0)
     {
-        StaticJsonDocument<384> doc;
+        StaticJsonDocument<512> doc;
         DeserializationError error = deserializeJson(doc, message);
         if (error)
         {
@@ -247,7 +267,9 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
             return;
         }
 
-        JsonObject info = doc["me"];
+        JsonObject info = doc["me"]["smartlock_info"].is<JsonObject>()
+                              ? doc["me"]["smartlock_info"].as<JsonObject>()
+                              : doc["me"].as<JsonObject>();
         if (info.isNull()) return;
 
         int codigo = info["id"] | 0;
@@ -255,7 +277,16 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
         int codUnidade = info["uni_id"] | 0;
         String nomeUnidade = info["uni_nome"] | "";
 
-        if (codigo <= 0) return;
+        // Se o servidor não reconhece o provisionamento (sem unidade vinculada ou sem apelido),
+        // invalida a configuração local antiga e força o modo PROVISIONANDO.
+        if (codigo <= 0 || codUnidade <= 0 || apelido.length() == 0)
+        {
+            if (System::getState() != SystemState::PROVISIONANDO)
+            {
+                System::invalidarProvisionamento();
+            }
+            return;
+        }
 
         // Decide qual função chamar baseado no que o sistema está fazendo agora
         if (System::getState() == SystemState::PROVISIONANDO)
@@ -272,7 +303,7 @@ void MqttHandler::callback(char *topic, byte *payload, unsigned int length)
 // Monta as strings de tópico sem usar a classe String do Arduino (Evita fragmentação de heap)
 void MqttHandler::buildTopic(char *buffer, size_t maxLen, const char *module, const char *action)
 {
-    snprintf(buffer, maxLen, "smartlock/%s/%s/%s", module, action, macStr);
+    snprintf(buffer, maxLen, "%s/%s/%s/%s", MQTT_PREFIX, module, action, macStr);
 }
 
 bool MqttHandler::isConnected()

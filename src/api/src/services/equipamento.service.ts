@@ -6,6 +6,7 @@ import {
   Regiao,
   Reserva,
   SmartLock,
+  TipoEquipamento,
   Unidade,
   Usuario,
 } from "../models/index.model";
@@ -15,8 +16,10 @@ interface EquipamentoEmUsoDTO {
   id: number;
   apelido: string | null;
   tag: string;
-  patrimonio: string;
+  patrimonio: string | null;
   tipo: string;
+  tipo_id?: number;
+  icone?: string | null;
   dataRetirada: Date | null;
 }
 
@@ -24,8 +27,10 @@ interface EquipamentoResumoDTO {
   id: number;
   apelido: string | null;
   tag: string;
-  patrimonio: string;
+  patrimonio: string | null;
   tipo: string;
+  tipo_id?: number;
+  icone?: string | null;
 }
 
 interface MovimentacaoHistoricoDTO {
@@ -43,22 +48,84 @@ interface PaginatedResult<T> {
 }
 
 class EquipamentoService {
-  async bulkCreate(equipamentos: EquipamentoAttributes[]): Promise<number> {
+  async bulkCreate(equipamentos: any[]): Promise<number> {
     try {
-      const patrimonios = equipamentos.map((e) => e.patrimonio);
-      const existentes = await Equipamento.findAll({
-        where: { patrimonio: { [Op.in]: patrimonios } },
-        attributes: ["patrimonio"],
+      const tipoIds = Array.from(
+        new Set(equipamentos.map((e) => Number(e.tipo_id ?? e.tipo))),
+      );
+      if (tipoIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+        throw new Error("ERR_TIPO_NOT_FOUND");
+      }
+
+      const tiposEncontrados = await TipoEquipamento.findAll({
+        where: { id: { [Op.in]: tipoIds } },
         raw: true,
       });
+      const tiposMap = new Map<number, any>(
+        tiposEncontrados.map((t: any) => [Number(t.id), t]),
+      );
 
-      if (existentes.length > 0) {
+      const patrimoniosLote = new Set<string>();
+      const duplicadosLote = new Set<string>();
+
+      const equipamentosNormalizados = equipamentos.map((e) => {
+        const tipoId = Number(e.tipo_id ?? e.tipo);
+        const tipoInfo = tiposMap.get(tipoId);
+        if (!tipoInfo) {
+          throw new Error("ERR_TIPO_NOT_FOUND");
+        }
+
+        const patrimonio =
+          typeof e.patrimonio === "string" && e.patrimonio.trim().length > 0
+            ? e.patrimonio.trim()
+            : null;
+
+        if (tipoInfo.has_patrimonio && !patrimonio) {
+          throw new Error("ERR_PATRIMONIO_OBRIGATORIO");
+        }
+
+        if (patrimonio) {
+          if (patrimoniosLote.has(patrimonio)) {
+            duplicadosLote.add(patrimonio);
+          } else {
+            patrimoniosLote.add(patrimonio);
+          }
+        }
+
+        const { tipo: _tipoIgnorado, ...resto } = e;
+        return {
+          ...resto,
+          tipo_id: tipoId,
+          patrimonio,
+        };
+      });
+
+      if (duplicadosLote.size > 0) {
         const erro: any = new Error("ERR_DUPLICATE");
-        erro.duplicados = existentes.map((e: any) => e.patrimonio);
+        erro.duplicados = Array.from(duplicadosLote);
         throw erro;
       }
 
-      let created = await Equipamento.bulkCreate(equipamentos);
+      const patrimonios = Array.from(patrimoniosLote);
+      if (patrimonios.length > 0) {
+        const existentes = await Equipamento.findAll({
+          where: { patrimonio: { [Op.in]: patrimonios } },
+          attributes: ["patrimonio"],
+          raw: true,
+        });
+
+        if (existentes.length > 0) {
+          const erro: any = new Error("ERR_DUPLICATE");
+          erro.duplicados = existentes
+            .map((e: any) => e.patrimonio)
+            .filter((p: any): p is string => typeof p === "string");
+          throw erro;
+        }
+      }
+
+      let created = await Equipamento.bulkCreate(
+        equipamentosNormalizados as EquipamentoAttributes[],
+      );
       return created.length;
     } catch (e: any) {
       if (e.name === "SequelizeUniqueConstraintError") {
@@ -77,7 +144,11 @@ class EquipamentoService {
           "id",
           "patrimonio",
           ["status_atual", "status"],
-          "tipo",
+          "tipo_id",
+          [Sequelize.col("tipoEquipamento.nome"), "tipo"],
+          [Sequelize.col("tipoEquipamento.icone"), "icone"],
+          [Sequelize.col("tipoEquipamento.has_patrimonio"), "has_patrimonio"],
+          [Sequelize.col("tipoEquipamento.has_credencial"), "has_credencial"],
           "apelido",
           [Sequelize.col("smartlockBase.apelido"), "smartlock"],
           [Sequelize.col("smartlockBase.unidade.nome"), "unidade"],
@@ -88,6 +159,11 @@ class EquipamentoService {
           ["patrimonio", "asc"],
         ],
         include: [
+          {
+            model: TipoEquipamento,
+            as: "tipoEquipamento",
+            attributes: [],
+          },
           {
             model: SmartLock,
             as: "smartlockBase",
@@ -122,10 +198,23 @@ class EquipamentoService {
           "id",
           "patrimonio",
           "tag",
-          "tipo",
+          "tipo_id",
+          [Sequelize.col("tipoEquipamento.nome"), "tipo"],
+          [Sequelize.col("tipoEquipamento.icone"), "icone"],
+          [Sequelize.col("tipoEquipamento.has_patrimonio"), "has_patrimonio"],
+          [Sequelize.col("tipoEquipamento.has_credencial"), "has_credencial"],
           "apelido",
+          "ativo",
           ["smartlock_base_id", "smartlock_id"],
         ],
+        include: [
+          {
+            model: TipoEquipamento,
+            as: "tipoEquipamento",
+            attributes: [],
+          },
+        ],
+        raw: true,
       });
       if (!equipamento) {
         throw new Error("ERR_NOT_FOUND");
@@ -139,8 +228,8 @@ class EquipamentoService {
   async update(
     id: number,
     tag: string,
-    patrimonio: string,
-    tipo: string,
+    patrimonio: string | null | undefined,
+    tipo_id: number,
     smartlock_id: number,
     apelido: string,
   ): Promise<void> {
@@ -149,9 +238,24 @@ class EquipamentoService {
       if (!equipamento) {
         throw new Error("ERR_NOT_FOUND");
       }
+
+      const tipoEquipamento = await TipoEquipamento.findByPk(tipo_id);
+      if (!tipoEquipamento) {
+        throw new Error("ERR_TIPO_NOT_FOUND");
+      }
+
+      const patrimonioNormalizado =
+        typeof patrimonio === "string" && patrimonio.trim().length > 0
+          ? patrimonio.trim()
+          : null;
+
+      if (tipoEquipamento.has_patrimonio && !patrimonioNormalizado) {
+        throw new Error("ERR_PATRIMONIO_OBRIGATORIO");
+      }
+
       equipamento.tag = tag;
-      equipamento.patrimonio = patrimonio;
-      equipamento.tipo = tipo;
+      equipamento.patrimonio = patrimonioNormalizado;
+      equipamento.tipo_id = tipo_id;
       equipamento.smartlock_base_id = smartlock_id;
       equipamento.apelido = apelido;
       await equipamento.save();
@@ -192,16 +296,34 @@ class EquipamentoService {
     }
   }
 
-  async listBySmartlock(smartlock_id: number) {
+  async listBySmartlock(smartlock_id: number, usuario_id: number) {
     try {
       let equipamentos = await Equipamento.findAll({
-        where: { smartlock_base_id: smartlock_id, ativo: true },
+        where: {
+          smartlock_base_id: smartlock_id,
+          ativo: true,
+          [Op.or]: [
+            { usuario_atual_id: null },
+            { usuario_atual_id: usuario_id },
+          ],
+        },
+        include: [
+          {
+            model: TipoEquipamento,
+            as: "tipoEquipamento",
+            attributes: ["id", "nome", "icone", "has_patrimonio", "has_credencial"],
+          },
+        ],
         order: [
           ["apelido", "asc"],
           ["patrimonio", "asc"],
         ],
       });
-      return equipamentos;
+      return equipamentos.map((e: any) => ({
+        ...e.get({ plain: true }),
+        tipo: e.tipoEquipamento?.nome ?? null,
+        icone: e.tipoEquipamento?.icone ?? null,
+      }));
     } catch (e) {
       throw e;
     }
@@ -238,6 +360,11 @@ class EquipamentoService {
         },
         include: [
           {
+            model: TipoEquipamento,
+            as: "tipoEquipamento",
+            attributes: ["nome", "icone", "has_credencial"],
+          },
+          {
             model: SmartLock,
             as: "smartlockBase",
             attributes: ["id", "apelido"],
@@ -265,7 +392,9 @@ class EquipamentoService {
         id: e.id,
         apelido: e.apelido,
         patrimonio: e.patrimonio,
-        tipo: e.tipo,
+        tipo_id: e.tipo_id,
+        tipo: e.tipoEquipamento?.nome ?? null,
+        icone: e.tipoEquipamento?.icone ?? null,
         smartlock: e.smartlockBase.apelido,
         unidade: e.smartlockBase.unidade.nome,
         regional: e.smartlockBase.unidade.regional.id,
@@ -287,7 +416,9 @@ class EquipamentoService {
         attributes: [
           "id",
           "apelido",
-          "tipo",
+          "tipo_id",
+          [Sequelize.col("tipoEquipamento.nome"), "tipo"],
+          [Sequelize.col("tipoEquipamento.icone"), "icone"],
           "patrimonio",
           [Sequelize.col("usuarioAtual.nome"), "responsavel"],
           [Sequelize.col("reservas.reserva_inicio"), "reserva_inicio"],
@@ -295,6 +426,11 @@ class EquipamentoService {
           [Sequelize.col("reservas->usuario.nome"), "reserva_usuario"],
         ],
         include: [
+          {
+            model: TipoEquipamento,
+            as: "tipoEquipamento",
+            attributes: [],
+          },
           {
             model: Usuario,
             as: "usuarioAtual",
@@ -339,7 +475,9 @@ class EquipamentoService {
           agrupado.set(linha.id, {
             id: linha.id,
             apelido: linha.apelido,
+            tipo_id: linha.tipo_id,
             tipo: linha.tipo,
+            icone: linha.icone,
             patrimonio: linha.patrimonio,
             responsavel: linha.responsavel,
             disponivel: linha.responsavel == null,
@@ -372,7 +510,9 @@ class EquipamentoService {
         attributes: [
           "id",
           "apelido",
-          "tipo",
+          "tipo_id",
+          [Sequelize.col("tipoEquipamento.nome"), "tipo"],
+          [Sequelize.col("tipoEquipamento.icone"), "icone"],
           "patrimonio",
           [Sequelize.col("smartlockBase.id"), "smartlock_id"],
           [Sequelize.col("smartlockBase.apelido"), "smartlock_apelido"],
@@ -383,6 +523,11 @@ class EquipamentoService {
           [Sequelize.col("reservas->usuario.nome"), "reserva_usuario"],
         ],
         include: [
+          {
+            model: TipoEquipamento,
+            as: "tipoEquipamento",
+            attributes: [],
+          },
           {
             model: Usuario,
             as: "usuarioAtual",
@@ -433,7 +578,9 @@ class EquipamentoService {
           agrupado.set(linha.id, {
             id: linha.id,
             apelido: linha.apelido,
+            tipo_id: linha.tipo_id,
             tipo: linha.tipo,
+            icone: linha.icone,
             patrimonio: linha.patrimonio,
             responsavel: linha.responsavel,
             avatar: linha.avatar,
@@ -478,10 +625,11 @@ class EquipamentoService {
           through: { attributes: [] },
           required: false, // LEFT JOIN -> mantém equipamento mesmo sem reserva
           where: {
+            situacao: { [Op.notIn]: ["CANCELADA", "FINALIZADA", "FINALIZADO"] },
             reserva_inicio: { [Op.lte]: fimComTolerancia },
             reserva_fim: { [Op.gte]: inicioComTolerancia },
           },
-          attributes: ["reserva_inicio", "reserva_fim"],
+          attributes: ["id", "reserva_inicio", "reserva_fim"],
           include: [
             {
               model: Usuario,
@@ -503,11 +651,21 @@ class EquipamentoService {
     try {
       let equipamentos = await Equipamento.findAll({
         where: { tag: { [Op.in]: tags } },
+        attributes: ["id"],
       });
       return equipamentos.map((e) => e.id);
     } catch (e) {
       throw e;
     }
+  }
+
+  async listByTagWithTag(tags: string[]): Promise<{ id: number; tag: string }[]> {
+    const equipamentos = await Equipamento.findAll({
+      where: { tag: { [Op.in]: tags } },
+      attributes: ["id", "tag"],
+      raw: true,
+    });
+    return equipamentos.map((e: any) => ({ id: e.id, tag: e.tag }));
   }
 
   async getRelatorioUsuariosUsando() {
@@ -555,35 +713,49 @@ class EquipamentoService {
   }
 
  async buscarEquipamentosEmUso(usuarioId: number): Promise<EquipamentoEmUsoDTO[]> {
-    const equipamentos = await Equipamento.findAll({
-      where: { usuario_atual_id: usuarioId },
+    const uid = Math.trunc(Number(usuarioId));
+    const equipamentos: any[] = await Equipamento.findAll({
+      where: { usuario_atual_id: uid },
+      attributes: [
+        "id",
+        "apelido",
+        "tag",
+        "patrimonio",
+        "tipo_id",
+        [Sequelize.col("tipoEquipamento.nome"), "tipo"],
+        [Sequelize.col("tipoEquipamento.icone"), "icone"],
+        [
+          Sequelize.literal(`(
+            SELECT MAX(m.timestamp)
+            FROM "movimentacoes" m
+            INNER JOIN "itensMovimentacao" im ON im.movimentacao_id = m.id
+            WHERE im.equipamento_id = "Equipamento"."id"
+              AND m.usuario_id = ${uid}
+              AND m.tipo_movimento LIKE 'emprestimo%'
+          )`),
+          "dataRetirada",
+        ],
+      ],
       include: [
         {
-          model: Movimentacao,
-          as: 'movimentacoes',
-          where: { usuario_id: usuarioId, tipo_movimento: {[Op.like]:'emprestimo%'} },
-          required: false,
-          through: { attributes: [] },
-          attributes: ['timestamp'],
+          model: TipoEquipamento,
+          as: "tipoEquipamento",
+          attributes: [],
         },
       ],
+      raw: true,
     });
 
-    return equipamentos.map((eq: any) => {
-      const movs: Movimentacao[] = eq.movimentacoes ?? [];
-      const dataRetirada = movs.length
-        ? movs.reduce((max, m: any) => (m.timestamp > max ? m.timestamp : max), movs[0]!.timestamp)
-        : null;
-
-      return {
-        id: eq.id,
-        apelido: eq.apelido ?? null,
-        tag: eq.tag,
-        patrimonio: eq.patrimonio,
-        tipo: eq.tipo,
-        dataRetirada,
-      };
-    });
+    return equipamentos.map((eq) => ({
+      id: eq.id,
+      apelido: eq.apelido ?? null,
+      tag: eq.tag,
+      patrimonio: eq.patrimonio ?? null,
+      tipo: eq.tipo ?? "",
+      tipo_id: eq.tipo_id,
+      icone: eq.icone ?? null,
+      dataRetirada: eq.dataRetirada ?? null,
+    }));
   }
 
   async buscarHistoricoPaginado(
@@ -600,7 +772,14 @@ class EquipamentoService {
           model: Equipamento,
           as: 'equipamentos',
           through: { attributes: [] },
-          attributes: ['id', 'apelido', 'tag', 'patrimonio', 'tipo'],
+          attributes: ['id', 'apelido', 'tag', 'patrimonio', 'tipo_id'],
+          include: [
+            {
+              model: TipoEquipamento,
+              as: 'tipoEquipamento',
+              attributes: ['nome', 'icone'],
+            },
+          ],
         },
       ],
       order: [['timestamp', 'DESC']],
@@ -613,7 +792,15 @@ class EquipamentoService {
       id: m.id,
       tipo_movimento: m.tipo_movimento,
       timestamp: m.timestamp,
-      equipamentos: m.equipamentos,
+      equipamentos: (m.equipamentos ?? []).map((e: any) => ({
+        id: e.id,
+        apelido: e.apelido ?? null,
+        tag: e.tag,
+        patrimonio: e.patrimonio ?? null,
+        tipo: e.tipoEquipamento?.nome ?? '',
+        tipo_id: e.tipo_id,
+        icone: e.tipoEquipamento?.icone ?? null,
+      })),
     }));
 
     return { items, total: count, page, pageSize };
