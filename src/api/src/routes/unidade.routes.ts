@@ -1,12 +1,12 @@
 import unidadeController from "../controllers/unidade.controller"
-import { authMiddleware, handleAdmin } from "../middlewares/auth.middleware"
+import { authMiddleware, authOrSignupMiddleware, handleAdmin } from "../middlewares/auth.middleware"
 
 const router = require('express').Router()
 
 
 router.post('/',authMiddleware,handleAdmin,unidadeController.create)
 
-router.get('/',authMiddleware,unidadeController.listAll)
+router.get('/',authOrSignupMiddleware,unidadeController.listAll)
 
 router.get('/:id',authMiddleware,unidadeController.getById)
 

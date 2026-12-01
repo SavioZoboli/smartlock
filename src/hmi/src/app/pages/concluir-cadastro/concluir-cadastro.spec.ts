@@ -76,8 +76,9 @@ describe('ConcluirCadastro', () => {
       expect(component.userForm.get('email')!.disabled).toBe(true);
     });
 
-    it('carrega as unidades para o autocomplete', () => {
-      expect(unidadeMock.listAll).toHaveBeenCalled();
+    it('carrega as unidades uma única vez usando o signupToken para o autocomplete', () => {
+      expect(unidadeMock.listAll).toHaveBeenCalledTimes(1);
+      expect(unidadeMock.listAll).toHaveBeenCalledWith('signup-123');
     });
 
     it.each([

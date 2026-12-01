@@ -24,8 +24,10 @@ class AuthController {
       const { sessionToken, userData, cadastrado } =
         await authService.processGoogleLogin(token);
 
-      // Configura o Cookie HttpOnly e Secure
-      res.cookie("token", sessionToken, COOKIE_OPTIONS);
+      // Configura o Cookie HttpOnly e Secure apenas quando o usuário já está cadastrado
+      if (cadastrado) {
+        res.cookie("token", sessionToken, COOKIE_OPTIONS);
+      }
 
       let responseBody =  {userData,cadastrado,signupToken:cadastrado==false?sessionToken:null}
 
