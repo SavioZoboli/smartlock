@@ -154,7 +154,7 @@ export class CadastroUsuario implements OnInit {
           this.router.navigate(['/usuarios/lista']);
         },
         error: (err: any) => {
-          this.sns.notificar(err.message, 'erro');
+          this.sns.notificarErro(err, 'Erro ao salvar usuário.');
           this.isLoading = false;
           this.userForm.enable();
         },

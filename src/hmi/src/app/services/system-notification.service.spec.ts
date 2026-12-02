@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { SystemNotificationService } from './system-notification.service';
@@ -24,13 +25,13 @@ describe('SystemNotificationService', () => {
     );
   });
 
-  it('notificação de erro usa a classe error-snackbar', () => {
+  it('notificação de erro usa a classe error-snackbar com duração estendida', () => {
     service.notificar('Falhou', 'erro');
 
     expect(snackBar.open).toHaveBeenCalledWith(
       'Falhou',
       'Fechar',
-      expect.objectContaining({ panelClass: ['error-snackbar'] }),
+      expect.objectContaining({ panelClass: ['error-snackbar'], duration: 5000 }),
     );
   });
 
@@ -42,12 +43,65 @@ describe('SystemNotificationService', () => {
   describe('notificarErro', () => {
     beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}));
 
-    it('usa a mensagem informada', () => {
+    it('prioriza mensagem semântica da API em erros HTTP 4xx mesmo com fallback', () => {
+      const err = new HttpErrorResponse({
+        status: 400,
+        statusText: 'Bad Request',
+        url: 'https://smartlock.sc.senai.br:14000/api/smartlock/6',
+        error: { message: 'Smartlock ainda possui equipamentos vinculados' },
+      });
+
+      service.notificarErro(err, 'Não foi possível excluir.');
+      expect(snackBar.open.mock.calls[0][0]).toBe(
+        'Smartlock ainda possui equipamentos vinculados',
+      );
+    });
+
+    it('lê campo error quando a API retorna { error: "..." }', () => {
+      const err = new HttpErrorResponse({
+        status: 401,
+        error: { error: 'Falha na autenticação' },
+      });
+
+      service.notificarErro(err, 'Erro ao autenticar');
+      expect(snackBar.open.mock.calls[0][0]).toBe('Falha na autenticação');
+    });
+
+    it('retorna mensagem amigável de conexão quando status é 0', () => {
+      const err = new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' });
+
+      service.notificarErro(err, 'Erro ao carregar');
+      expect(snackBar.open.mock.calls[0][0]).toBe(
+        'Não foi possível conectar ao servidor. Verifique sua conexão.',
+      );
+    });
+
+    it('usa fallback contextual em erros HTTP 5xx quando informado', () => {
+      const err = new HttpErrorResponse({
+        status: 500,
+        error: { message: 'Erro interno do servidor' },
+      });
+
+      service.notificarErro(err, 'Erro ao registrar movimentação.');
+      expect(snackBar.open.mock.calls[0][0]).toBe('Erro ao registrar movimentação.');
+    });
+
+    it('ignora resposta HTML de proxy e usa o fallback', () => {
+      const err = new HttpErrorResponse({
+        status: 502,
+        error: '<html><body>502 Bad Gateway</body></html>',
+      });
+
+      service.notificarErro(err, 'Erro ao buscar unidades');
+      expect(snackBar.open.mock.calls[0][0]).toBe('Erro ao buscar unidades');
+    });
+
+    it('usa a mensagem informada para erros locais (Error)', () => {
       service.notificarErro(new Error('técnica'), 'Mensagem amigável');
       expect(snackBar.open.mock.calls[0][0]).toBe('Mensagem amigável');
     });
 
-    it('sem mensagem, usa err.message', () => {
+    it('sem mensagem, usa err.message para erros locais', () => {
       service.notificarErro(new Error('técnica'));
       expect(snackBar.open.mock.calls[0][0]).toBe('técnica');
     });

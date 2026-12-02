@@ -49,7 +49,7 @@ export class TipoEquipamentoService {
     [],
     30 * 60 * 1000,
     (v) => v.length === 0,
-    () => this.sns.notificar('Erro ao buscar tipos de equipamento', 'erro'),
+    (err) => this.sns.notificarErro(err, 'Erro ao buscar tipos de equipamento'),
   );
 
   /** Signal com a lista de tipos de equipamento em cache. */

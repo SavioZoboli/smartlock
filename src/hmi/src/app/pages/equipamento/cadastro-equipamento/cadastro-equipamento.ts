@@ -350,7 +350,7 @@ export class CadastroEquipamento implements OnInit {
             this.sns.notificar(err.error.message, 'erro');
             return;
           }
-          this.sns.notificarErro(err, `Erro: ${err.error?.message ?? err.message}`);
+          this.sns.notificarErro(err, 'Erro ao cadastrar equipamentos.');
         },
       });
   }

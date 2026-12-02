@@ -52,8 +52,7 @@ export class ConfirmDeleteService {
           tap(() => this.sns.notificar(config.mensagemSucesso, 'sucesso')),
           map(() => true),
           catchError((err) => {
-            console.error(err);
-            this.sns.notificar(err.message, 'erro');
+            this.sns.notificarErro(err, 'Não foi possível concluir a exclusão.');
             return of(false);
           }),
         );
