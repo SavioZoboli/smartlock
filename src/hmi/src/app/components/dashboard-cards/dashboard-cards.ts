@@ -85,7 +85,7 @@ export class DashboardCards implements OnInit {
           this.atualizarValorKpi(id, res);
         } catch (err: any) {
           if (seqAtual !== this.reqSeq) return;
-          this.sns.notificar(`KPI ${id} - ${err.status ?? err.message}`, 'erro');
+          this.sns.notificarErro(err, `Erro ao carregar indicador (${id}).`);
         }
       }),
     );

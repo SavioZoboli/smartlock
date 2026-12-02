@@ -23,7 +23,7 @@ export class UnidadeService {
     [],
     30 * 60 * 1000,
     (v) => v.length === 0,
-    () => this.sns.notificar('Erro ao buscar unidades', 'erro'),
+    (err) => this.sns.notificarErro(err, 'Erro ao buscar unidades'),
   );
 
   /** Signal com a lista de unidades. Leitura direta, sem subscribe. */
@@ -62,8 +62,7 @@ export class UnidadeService {
     if (signupToken) {
       return this.consultaUnidades(signupToken).pipe(
         catchError((err) => {
-          console.error(err);
-          this.sns.notificar('Erro ao buscar unidades', 'erro');
+          this.sns.notificarErro(err, 'Erro ao buscar unidades');
           return of([]);
         }),
       );

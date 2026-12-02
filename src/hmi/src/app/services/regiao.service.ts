@@ -20,7 +20,7 @@ export class RegiaoService {
     [],
     30 * 60 * 1000,
     (v) => v.length === 0,
-    () => this.sns.notificar('Erro ao buscar regiões', 'erro'),
+    (err) => this.sns.notificarErro(err, 'Erro ao buscar regiões'),
   );
 
   /** Signal com a lista de regiões. Leitura direta, sem subscribe. */

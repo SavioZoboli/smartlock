@@ -119,7 +119,7 @@ export class CadastroUnidade implements OnInit {
           this.router.navigate(['/unidades/lista']);
         },
         error: (err: any) => {
-          this.sns.notificar(err.message, 'erro');
+          this.sns.notificarErro(err, 'Erro ao salvar unidade.');
           this.isLoading = false;
           this.unidadeForm.enable();
         },

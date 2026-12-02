@@ -292,10 +292,7 @@ export class CadastroTipoEquipamentoDialog implements OnInit {
           return;
         }
 
-        this.sns.notificarErro(
-          err,
-          err.error?.message ?? 'Erro ao salvar tipo de equipamento',
-        );
+        this.sns.notificarErro(err, 'Erro ao salvar tipo de equipamento');
       },
     });
   }

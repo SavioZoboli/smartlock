@@ -18,7 +18,7 @@ export class SmartlockService {
     [],
     30 * 60 * 1000,
     (v) => v.length === 0,
-    () => this.sns.notificar('Erro ao buscar smartlocks', 'erro'),
+    (err) => this.sns.notificarErro(err, 'Erro ao buscar smartlocks'),
   );
 
   private cacheByUnidade = new CachedResourceMap<number, ISmartlock[]>(
@@ -28,7 +28,7 @@ export class SmartlockService {
       }),
     [],
     30 * 60 * 1000,
-    () => this.sns.notificar('Erro ao buscar smartlocks da unidade', 'erro'),
+    (err) => this.sns.notificarErro(err, 'Erro ao buscar smartlocks da unidade'),
   );
 
   /** Signal com a lista completa de smartlocks. Leitura direta, sem subscribe. */
