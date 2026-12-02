@@ -25,3 +25,7 @@ src/worker-mqtt/.env.prod
 
 # API
 src/api/dist
+
+# Database
+src/database/
+

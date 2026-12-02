@@ -1,13 +1,49 @@
 import fs from "fs";
 import path from "path";
+import dotenv from "dotenv";
 import * as SequelizeLib from "sequelize";
-import sequelize from "./config/database";
+import { Sequelize } from "sequelize";
+
+dotenv.config();
 
 const MIGRATIONS_DIR = path.resolve(__dirname, "..", "migrations");
 const MAX_TENTATIVAS_CONEXAO = 5;
 const INTERVALO_RETRY_MS = 3000;
 
-async function conectarComRetry(): Promise<void> {
+function criarConexaoMigracao(): Sequelize {
+  const dbName = process.env.DB_NAME;
+  const dbHost = process.env.DB_HOST;
+  const dbPort = parseInt(process.env.DB_PORT || "5432", 10);
+  const migratorUser = process.env.DB_MIGRATOR_USER;
+  const migratorPassword = process.env.DB_MIGRATOR_PASSWORD;
+
+  const variaveisFaltando = [
+    !dbName && "DB_NAME",
+    !dbHost && "DB_HOST",
+    !migratorUser && "DB_MIGRATOR_USER",
+    !migratorPassword && "DB_MIGRATOR_PASSWORD",
+  ].filter(Boolean);
+
+  if (variaveisFaltando.length > 0) {
+    throw new Error(
+      `Variáveis de ambiente obrigatórias não definidas para migrations: ${variaveisFaltando.join(", ")}`,
+    );
+  }
+
+  return new Sequelize(
+    dbName as string,
+    migratorUser as string,
+    migratorPassword as string,
+    {
+      host: dbHost,
+      port: dbPort,
+      dialect: "postgres",
+      logging: false,
+    },
+  );
+}
+
+async function conectarComRetry(sequelize: Sequelize): Promise<void> {
   for (let tentativa = 1; tentativa <= MAX_TENTATIVAS_CONEXAO; tentativa++) {
     try {
       await sequelize.authenticate();
@@ -24,8 +60,8 @@ async function conectarComRetry(): Promise<void> {
   }
 }
 
-async function executarMigrations(): Promise<void> {
-  await conectarComRetry();
+async function executarMigrations(sequelize: Sequelize): Promise<void> {
+  await conectarComRetry(sequelize);
 
   await sequelize.query(`
     CREATE TABLE IF NOT EXISTS "SequelizeMeta" (
@@ -82,17 +118,26 @@ async function executarMigrations(): Promise<void> {
   console.log("[MIGRATIONS] Todas as migrations pendentes foram aplicadas com sucesso.");
 }
 
-executarMigrations()
-  .then(async () => {
+async function main(): Promise<void> {
+  let sequelize: Sequelize | undefined;
+  try {
+    sequelize = criarConexaoMigracao();
+    await executarMigrations(sequelize);
     await sequelize.close();
     process.exit(0);
-  })
-  .catch(async (err) => {
-    console.error("[MIGRATIONS] Erro ao executar migrations:", err);
-    try {
-      await sequelize.close();
-    } catch {
-      // ignora erro ao fechar conexão falha
+  } catch (err) {
+    // Loga apenas a mensagem para evitar expor objetos de erro que contenham credenciais de conexão
+    const mensagem = err instanceof Error ? err.message : "Erro desconhecido";
+    console.error("[MIGRATIONS] Erro ao executar migrations:", mensagem);
+    if (sequelize) {
+      try {
+        await sequelize.close();
+      } catch {
+        // ignora erro ao fechar conexão falha
+      }
     }
     process.exit(1);
-  });
+  }
+}
+
+void main();
